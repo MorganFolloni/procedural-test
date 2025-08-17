@@ -1,0 +1,149 @@
+import * as THREE from 'three';
+import { OpenSimplexNoise } from './noise.js';
+
+const noise = new OpenSimplexNoise();
+const biomeNoise = new OpenSimplexNoise();
+
+const chunkSize = 100;
+const resolution = 128;
+const renderDistance = 3;
+const waterLevel = 2;
+const islandRadius = 300;
+
+const chunks = new Map();
+let camera;
+
+const biomeColors = {
+  water: new THREE.Color(0x3366cc),
+  sand: new THREE.Color(0xdddd88),
+  grass: new THREE.Color(0x55aa55),
+  mountain: new THREE.Color(0x888888),
+};
+
+export function generateTerrain(scene, cam) {
+  camera = cam;
+
+  const waterGeometry = new THREE.PlaneGeometry(10000, 10000);
+  const waterMaterial = new THREE.MeshStandardMaterial({ color: biomeColors.water, transparent: true, opacity: 0.8 });
+  const waterMesh = new THREE.Mesh(waterGeometry, waterMaterial);
+  waterMesh.rotation.x = -Math.PI / 2;
+  waterMesh.position.y = waterLevel;
+  scene.add(waterMesh);
+
+  updateChunks(scene);
+}
+
+function updateChunks(scene) {
+  const cx = Math.floor(camera.position.x / chunkSize);
+  const cz = Math.floor(camera.position.z / chunkSize);
+
+  const activeKeys = new Set();
+
+  for (let x = -renderDistance; x <= renderDistance; x++) {
+    for (let z = -renderDistance; z <= renderDistance; z++) {
+      const key = `${cx + x},${cz + z}`;
+      activeKeys.add(key);
+      if (!chunks.has(key)) {
+        const mesh = buildChunk(cx + x, cz + z);
+        scene.add(mesh);
+        chunks.set(key, mesh);
+      }
+    }
+  }
+
+  for (const [key, mesh] of chunks.entries()) {
+    if (!activeKeys.has(key)) {
+      scene.remove(mesh);
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+      chunks.delete(key);
+    }
+  }
+}
+
+function buildChunk(cx, cz) {
+  const geometry = new THREE.PlaneGeometry(chunkSize, chunkSize, resolution, resolution);
+  geometry.rotateX(-Math.PI / 2);
+  const pos = geometry.attributes.position;
+  const colors = [];
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i) + cx * chunkSize;
+    const z = pos.getZ(i) + cz * chunkSize;
+
+    const dist = Math.sqrt(x * x + z * z);
+    const islandFalloff = Math.max(0, 1 - dist / islandRadius);
+
+    const n = noise.noise2D(x * 0.005, z * 0.005);
+    const hMount = ridgeNoise(x, z) * 25 * Math.pow(islandFalloff, 3);
+    const hHill = noise.noise2D(x * 0.01, z * 0.01) * 6;
+    const base = hHill + hMount;
+    const y = base * islandFalloff;
+
+    pos.setY(i, y);
+
+    // Biome color based on height
+    const c = new THREE.Color();
+    const beachMin = waterLevel - 0.5;
+    const beachMax = waterLevel + 1.5;
+
+    if (y < waterLevel) {
+      c.copy(biomeColors.water);
+    } else if (y >= beachMin && y <= beachMax) {
+      c.copy(biomeColors.sand);
+    } else if (y > beachMax && y < 10) {
+      c.copy(biomeColors.grass);
+    } else {
+      c.copy(biomeColors.mountain);
+    }
+
+    colors.push(c.r, c.g, c.b);
+  }
+
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeVertexNormals();
+
+  const material = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true });
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.set(cx * chunkSize, 0, cz * chunkSize);
+  return mesh;
+}
+
+function ridgeNoise(x, z) {
+  let value = 0;
+  let freq = 0.008;
+  let amp = 1;
+  for (let i = 0; i < 5; i++) {
+    const n = 1 - Math.abs(noise.noise2D(x * freq, z * freq));
+    value += n * amp;
+    freq *= 2;
+    amp *= 0.5;
+  }
+  return value;
+}
+
+export function setupMovement(camera) {
+  const keys = {};
+  window.addEventListener('keydown', e => keys[e.code] = true);
+  window.addEventListener('keyup', e => keys[e.code] = false);
+
+  return function move(delta) {
+    const speed = 30 * delta;
+    const forward = new THREE.Vector3();
+    camera.getWorldDirection(forward);
+    forward.y = 0;
+    forward.normalize();
+    const right = new THREE.Vector3().crossVectors(camera.up, forward).normalize();
+
+    if (keys['ArrowUp']) camera.position.addScaledVector(forward, speed);
+    if (keys['ArrowDown']) camera.position.addScaledVector(forward, -speed);
+    if (keys['ArrowLeft']) camera.position.addScaledVector(right, -speed);
+    if (keys['ArrowRight']) camera.position.addScaledVector(right, speed);
+    if (keys['PageUp']) camera.position.y += speed;
+    if (keys['PageDown']) camera.position.y -= speed;
+  };
+}
+
+export function tickUpdate(scene) {
+  updateChunks(scene);
+}
